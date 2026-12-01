@@ -21,13 +21,10 @@ SENSOR_RANGE = 5.5               # [m]
 INTERVAL = 450                   # Animation interval [ms]
 SAVE_ANIMATION = False           # Change to True to save the animation
 
-# Noise covariances [m^2] (weights in the cost use the inverses)
-sigma_q = 0.35                   # motion
-sigma_z = 0.20                   # measurement
-sigma_p = 1e-3                   # prior on q_0 (tight ≈ fixed origin)
-Q = sigma_q**2 * np.eye(2)
-R = sigma_z**2 * np.eye(2)
-P0 = sigma_p**2 * np.eye(2)
+# Noise covariances [m^2] (cost weights are the inverses P0^{-1}, Q^{-1}, R^{-1})
+P0 = (1e-3)**2 * np.eye(2)       # prior on q_0 (tight ≈ fixed origin)
+Q = (0.35)**2 * np.eye(2)        # motion
+R = (0.20)**2 * np.eye(2)        # measurement
 q_bar0 = np.zeros(2)             # prior mean: q_0 ~ N(q_bar0, P0)
 
 # %%
@@ -95,7 +92,7 @@ def solve_slam(factors):
     y = np.zeros((len(factors), 2))
     s = np.zeros(len(factors))
 
-    for j, (kind, a, b, measurement, sigma) in enumerate(factors):
+    for j, (kind, a, b, measurement, Cov) in enumerate(factors):
         if kind == "prior":
             # e_p = q_bar0 - q_0  =>  q_0 ≈ q_bar0
             H[j, a] = 1.0
@@ -107,7 +104,8 @@ def solve_slam(factors):
             H[j, a] = -1.0
             H[j, b] = 1.0
             y[j, :] = measurement
-        s[j] = sigma
+        # Cov = s^2 I, so whitening uses s = sqrt(Cov[0,0])
+        s[j] = np.sqrt(Cov[0, 0])
 
     # Omit variables not yet in the graph (e.g. unseen landmarks).
     # q_0 stays active through the prior factor.
@@ -115,7 +113,7 @@ def solve_slam(factors):
     xi_hat = np.full((N + m, 2), np.nan)
 
     if np.any(active):
-        # Whitening: same as solving (A^T W A) xi = A^T W b with W = diag(1/s^2)
+        # Whitening: same as solving (A^T W A) xi = A^T W b with W = Cov^{-1}
         A = H[:, active] / s[:, None]
         b = y / s[:, None]
         solution, _, rank, _ = np.linalg.lstsq(A, b, rcond=None)
@@ -128,21 +126,21 @@ def solve_slam(factors):
 # %%
 # RUN THE SLAM PROBLEM
 
-# A factor is (kind, a, b, measurement, sigma).
+# A factor is (kind, a, b, measurement, Cov) with Cov in {P0, Q, R}.
 # kind: "prior" | "motion" | "meas"
 # Save the graph and its solution at each sample for animation playback.
-factors = [("prior", 0, 0, q_bar0, sigma_p)]
+factors = [("prior", 0, 0, q_bar0, P0)]
 graph_history = []
 estimate_history = []
 
 for k in range(N):
     # Motion factor: e_q = q_k - q_{k-1} - T u_{k-1}
     if k > 0:
-        factors.append(("motion", k - 1, k, T * u[k - 1], sigma_q))
+        factors.append(("motion", k - 1, k, T * u[k - 1], Q))
 
     # Measurement factors: e_z = z - (l_i - q_k)  (known data association)
     for i, z in f_sensor(q_true[k], f_map, R, SENSOR_RANGE):
-        factors.append(("meas", k, N + i, z, sigma_z))
+        factors.append(("meas", k, N + i, z, R))
 
     # solve the whole graph using only information up to time k.
     # Earlier vehicle positions can change when new factors are added.
@@ -194,7 +192,7 @@ def draw_frame(k):
     ax1.plot(*q_hat[-1], "C1o", markersize=8)
 
     # Draw this sample's noisy relative measurements in green.
-    for kind, a, b, z, sigma in factors_k:
+    for kind, a, b, z, Cov in factors_k:
         if kind == "meas" and a == k:
             end = q_true[k] + z
             ax1.plot([q_true[k, 0], end[0]], [q_true[k, 1], end[1]],
@@ -223,7 +221,7 @@ def draw_frame(k):
     ax2.text(-1.2, 0.48, "Prior", ha="center", fontsize=8)
 
     # Draw old factors first; highlight all newly added factors.
-    for kind, a, b, z, sigma in factors_k:
+    for kind, a, b, z, Cov in factors_k:
         if kind == "prior":
             continue
         motion = kind == "motion"
